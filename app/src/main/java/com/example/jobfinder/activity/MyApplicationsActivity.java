@@ -2,6 +2,9 @@ package com.example.jobfinder.activity;
 
 import android.os.Bundle;
 import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -20,13 +23,28 @@ import com.google.firebase.firestore.QueryDocumentSnapshot;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.TreeSet;
 
 public class MyApplicationsActivity extends AppCompatActivity {
 
+    private static final String ALL_COMPANIES = "Tất cả công ty";
+    private static final String ALL_STATUS = "Tất cả trạng thái";
+
+    // Giá trị status tương ứng với các mục Spinner (bỏ mục "Tất cả" ở đầu)
+    private static final String[] STATUS_VALUES = {
+            Application.STATUS_PENDING,
+            Application.STATUS_REVIEWED,
+            Application.STATUS_ACCEPTED,
+            Application.STATUS_REJECTED
+    };
+
     private RecyclerView recyclerViewApplications;
     private TextView tvEmptyApplications;
+    private Spinner spinnerCompanyFilter, spinnerStatusFilter;
     private ApplicationAdapter applicationAdapter;
-    private List<Application> applicationList = new ArrayList<>();
+
+    private final List<Application> allApplications = new ArrayList<>();  // toàn bộ đơn
+    private final List<Application> applicationList = new ArrayList<>();  // đơn sau khi lọc
 
     private FirebaseFirestore db;
     private FirebaseAuth mAuth;
@@ -45,10 +63,27 @@ public class MyApplicationsActivity extends AppCompatActivity {
 
         recyclerViewApplications = findViewById(R.id.recyclerViewApplications);
         tvEmptyApplications = findViewById(R.id.tvEmptyApplications);
+        spinnerCompanyFilter = findViewById(R.id.spinnerCompanyFilter);
+        spinnerStatusFilter = findViewById(R.id.spinnerStatusFilter);
         recyclerViewApplications.setLayoutManager(new LinearLayoutManager(this));
 
         applicationAdapter = new ApplicationAdapter(applicationList, this::showCancelDialog);
         recyclerViewApplications.setAdapter(applicationAdapter);
+
+        setupStatusSpinner();
+        setupCompanySpinner(new ArrayList<>(), null);
+
+        AdapterView.OnItemSelectedListener filterListener = new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                applyFilter();
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) { }
+        };
+        spinnerCompanyFilter.setOnItemSelectedListener(filterListener);
+        spinnerStatusFilter.setOnItemSelectedListener(filterListener);
 
         loadApplications();
     }
@@ -60,6 +95,27 @@ public class MyApplicationsActivity extends AppCompatActivity {
         loadApplications();
     }
 
+    private void setupStatusSpinner() {
+        List<String> labels = new ArrayList<>();
+        labels.add(ALL_STATUS);
+        for (String s : STATUS_VALUES) labels.add(Application.label(s));
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(
+                this, android.R.layout.simple_spinner_dropdown_item, labels);
+        spinnerStatusFilter.setAdapter(adapter);
+    }
+
+    // Danh sách công ty lấy từ chính các đơn đã nộp; giữ lại lựa chọn cũ nếu còn tồn tại
+    private void setupCompanySpinner(List<String> companies, String keepSelected) {
+        List<String> items = new ArrayList<>();
+        items.add(ALL_COMPANIES);
+        items.addAll(companies);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(
+                this, android.R.layout.simple_spinner_dropdown_item, items);
+        spinnerCompanyFilter.setAdapter(adapter);
+        int index = keepSelected == null ? 0 : items.indexOf(keepSelected);
+        spinnerCompanyFilter.setSelection(Math.max(index, 0));
+    }
+
     private void loadApplications() {
         if (currentUid == null) return;
 
@@ -68,17 +124,50 @@ public class MyApplicationsActivity extends AppCompatActivity {
                 .orderBy("appliedDate", Query.Direction.DESCENDING)
                 .get()
                 .addOnSuccessListener(queryDocumentSnapshots -> {
-                    applicationList.clear();
+                    allApplications.clear();
+                    TreeSet<String> companies = new TreeSet<>();
                     for (QueryDocumentSnapshot doc : queryDocumentSnapshots) {
                         Application app = doc.toObject(Application.class);
                         app.setId(doc.getId());
-                        applicationList.add(app);
+                        allApplications.add(app);
+                        String name = app.getCompanyName();
+                        if (name != null && !name.trim().isEmpty()) companies.add(name.trim());
                     }
-                    applicationAdapter.updateData(applicationList);
-                    tvEmptyApplications.setVisibility(applicationList.isEmpty() ? View.VISIBLE : View.GONE);
+
+                    String keep = spinnerCompanyFilter.getSelectedItemPosition() > 0
+                            ? (String) spinnerCompanyFilter.getSelectedItem() : null;
+                    setupCompanySpinner(new ArrayList<>(companies), keep);
+                    applyFilter();
                 })
                 .addOnFailureListener(e ->
                         Toast.makeText(this, "Lỗi tải danh sách: " + e.getMessage(), Toast.LENGTH_LONG).show());
+    }
+
+    // Lọc đồng thời theo công ty và trạng thái
+    private void applyFilter() {
+        String company = spinnerCompanyFilter.getSelectedItemPosition() > 0
+                ? (String) spinnerCompanyFilter.getSelectedItem() : null;
+        int statusPos = spinnerStatusFilter.getSelectedItemPosition();
+        String status = statusPos > 0 ? STATUS_VALUES[statusPos - 1] : null;
+
+        applicationList.clear();
+        for (Application app : allApplications) {
+            boolean okCompany = company == null
+                    || (app.getCompanyName() != null && company.equals(app.getCompanyName().trim()));
+            boolean okStatus = status == null
+                    || status.equals(Application.normalize(app.getStatus()));
+            if (okCompany && okStatus) applicationList.add(app);
+        }
+        applicationAdapter.updateData(applicationList);
+
+        if (applicationList.isEmpty()) {
+            tvEmptyApplications.setText(allApplications.isEmpty()
+                    ? "Bạn chưa ứng tuyển công việc nào"
+                    : "Không có đơn phù hợp với bộ lọc");
+            tvEmptyApplications.setVisibility(View.VISIBLE);
+        } else {
+            tvEmptyApplications.setVisibility(View.GONE);
+        }
     }
 
     private void showCancelDialog(Application application) {
